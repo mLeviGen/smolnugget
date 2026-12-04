@@ -283,6 +283,30 @@ class CliTest(unittest.TestCase):
         self.assertIn("KillMode=mixed", out)
         self.assertIn("default.target", out)
 
+    def test_service_show_hub(self):
+        code, out, _ = self.snt("service", "show", "--hub", "--host", "100.64.0.1",
+                                "--allow-host", "gcp.ts.net")
+        self.assertEqual(code, 0)
+        self.assertIn(" hub --host 100.64.0.1 --port 8770 --token-file ", out)
+        self.assertIn("hub.token", out)
+        self.assertIn("--allow-host gcp.ts.net", out)
+        self.assertNotIn("KillMode", out)
+
+    def test_service_hub_options_need_hub(self):
+        code, _, err = self.snt("service", "show", "--host", "0.0.0.0")
+        self.assertEqual(code, 1)
+        self.assertIn("--hub", err)
+
+    def test_hub_token_is_kept(self):
+        from smolnugget.cli import hub_token
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sub" / "hub.token"
+            first = hub_token(path)
+            self.assertGreater(len(first), 20)
+            self.assertEqual(hub_token(path), first)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

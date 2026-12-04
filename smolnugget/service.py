@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 from smolnugget.config import Store
 
 UNIT = "smolnugget.service"
+HUB_UNIT = "smolnugget-hub.service"
 
 
 class ServiceError(Exception):
@@ -25,11 +27,23 @@ def _check_platform() -> None:
         )
 
 
-def unit_path(system: bool) -> Path:
+def unit_name(hub: bool = False) -> str:
+    return HUB_UNIT if hub else UNIT
+
+
+def unit_path(system: bool, hub: bool = False) -> Path:
     if system:
-        return Path("/etc/systemd/system") / UNIT
+        return Path("/etc/systemd/system") / unit_name(hub)
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "systemd" / "user" / UNIT
+    return base / "systemd" / "user" / unit_name(hub)
+
+
+def hub_command(home: Path, host: str, port: int, allow_hosts: list[str]) -> list[str]:
+    """`snt hub` arguments for a hub that runs as a service: a key kept in HOME/hub.token."""
+    cmd = ["hub", "--host", host, "--port", str(port), "--token-file", str(home / "hub.token")]
+    for h in allow_hosts:
+        cmd += ["--allow-host", h]
+    return cmd
 
 
 def service_home(store: Store, explicit_home: bool, system: bool) -> tuple[Path, str | None]:
@@ -42,11 +56,15 @@ def service_home(store: Store, explicit_home: bool, system: bool) -> tuple[Path,
     return home, run_as
 
 
-def unit_text(home: Path, system: bool, run_as: str | None = None) -> str:
+def unit_text(home: Path, system: bool, run_as: str | None = None,
+              hub_args: list[str] | None = None) -> str:
     pkg_parent = Path(__file__).resolve().parent.parent
+    what = "one dashboard for every saved server" if hub_args \
+        else "keeps GitHub repos and their processes running"
+    command = " ".join(shlex.quote(a) for a in hub_args) if hub_args else "run"
     lines = [
         "[Unit]",
-        "Description=smolnugget - keeps GitHub repos and their processes running",
+        f"Description=smolnugget - {what}",
         "After=network-online.target",
         "Wants=network-online.target",
         "",
@@ -57,13 +75,18 @@ def unit_text(home: Path, system: bool, run_as: str | None = None) -> str:
         lines.append(f"User={run_as}")
     lines += [
         f"WorkingDirectory={pkg_parent}",
-        f"ExecStart={sys.executable} -m smolnugget --home {home} run",
+        f"ExecStart={sys.executable} -m smolnugget --home {home} {command}",
         "Environment=PYTHONUNBUFFERED=1",
         "Restart=always",
         "RestartSec=5",
-        "# SIGTERM goes to snt only; it stops the apps itself, then systemd kills leftovers",
-        "KillMode=mixed",
-        "TimeoutStopSec=90",
+    ]
+    if not hub_args:  # the hub has no apps to stop, only its ssh tunnels
+        lines += [
+            "# SIGTERM goes to snt only; it stops the apps itself, then systemd kills leftovers",
+            "KillMode=mixed",
+            "TimeoutStopSec=90",
+        ]
+    lines += [
         "",
         "[Install]",
         f"WantedBy={'multi-user.target' if system else 'default.target'}",
@@ -79,21 +102,27 @@ def _systemctl(system: bool, *args: str) -> None:
         raise ServiceError(f"{' '.join(cmd)} failed: {(res.stderr or res.stdout).strip()}")
 
 
-def install(store: Store, explicit_home: bool, system: bool) -> list[str]:
+def install(store: Store, explicit_home: bool, system: bool,
+            hub_args: list[str] | None = None) -> list[str]:
     _check_platform()
     if system and os.geteuid() != 0:
         raise ServiceError("a system service needs root: run with sudo, or drop --system")
     home, run_as = service_home(store, explicit_home, system)
-    path = unit_path(system)
+    hub = hub_args is not None
+    unit = unit_name(hub)
+    path = unit_path(system, hub)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(unit_text(home, system, run_as), encoding="utf-8")
+    path.write_text(unit_text(home, system, run_as, hub_args), encoding="utf-8")
     _systemctl(system, "daemon-reload")
-    _systemctl(system, "enable", UNIT)
-    _systemctl(system, "restart", UNIT)
+    _systemctl(system, "enable", unit)
+    _systemctl(system, "restart", unit)
     ctl = "systemctl" if system else "systemctl --user"
     journal = "journalctl -u" if system else "journalctl --user -u"
-    notes = [f"installed {path}", f"service is running: {ctl} status smolnugget",
-             f"daemon logs: {journal} smolnugget -f"]
+    short = unit.removesuffix(".service")
+    notes = [f"installed {path}", f"service is running: {ctl} status {short}",
+             f"logs: {journal} {short} -f"]
+    if hub:
+        notes.append(f"access key: {home / 'hub.token'} (open the hub as http://HOST:PORT/?t=<key>)")
     if not system:
         user = os.environ.get("USER", "")
         res = subprocess.run(["loginctl", "show-user", user, "-p", "Linger"],
@@ -104,13 +133,13 @@ def install(store: Store, explicit_home: bool, system: bool) -> list[str]:
     return notes
 
 
-def uninstall(system: bool) -> list[str]:
+def uninstall(system: bool, hub: bool = False) -> list[str]:
     _check_platform()
-    path = unit_path(system)
+    path = unit_path(system, hub)
     if not path.exists():
         raise ServiceError(f"no service installed at {path}")
     try:
-        _systemctl(system, "disable", "--now", UNIT)
+        _systemctl(system, "disable", "--now", unit_name(hub))
     except ServiceError:
         pass
     path.unlink()
