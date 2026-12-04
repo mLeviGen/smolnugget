@@ -568,6 +568,24 @@ def cmd_web(args, store: Store) -> int:
     return serve(server, args.open, args.exit_on_eof, idle_exit=args.idle_exit)
 
 
+def hub_token(path: Path) -> str:
+    """A hub access key that survives restarts: read it from PATH, or make one there (mode 600)."""
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        token = ""
+    if token:
+        return token
+    import secrets
+    token = secrets.token_urlsafe(24)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(token + "\n")
+    log.info("made a new hub access key in %s", path)
+    return token
+
+
 def cmd_hub(args, store: Store) -> int:
     from smolnugget import remote as rm
     from smolnugget.hub import RemoteSource
@@ -590,7 +608,9 @@ def cmd_hub(args, store: Store) -> int:
     if not sources:
         raise CliError("nothing to show: add a server first - snt remote add NAME user@host")
     try:
-        server = WebServer(sources, args.host, args.port, hub=True)
+        token = hub_token(Path(args.token_file).expanduser()) if args.token_file else None
+        server = WebServer(sources, args.host, args.port, hub=True, token=token,
+                           extra_hosts=[h.strip().lower() for h in args.allow_host or [] if h.strip()])
     except OSError as e:
         for s in sources:
             s.close()
@@ -642,16 +662,23 @@ def cmd_remote(args, store: Store) -> int:
 
 def cmd_service(args, store: Store) -> int:
     from smolnugget import service
+    if not args.hub and (args.host or args.port or args.allow_host):
+        raise CliError("--host, --port and --allow-host are for the hub service: add --hub")
     try:
+        home, run_as = service.service_home(store, args.home is not None, args.system) \
+            if sys.platform.startswith("linux") else (store.home, None)
+        hub_args = None
+        if args.hub:
+            host = args.host or "127.0.0.1"
+            warn_public(host)
+            hub_args = service.hub_command(home, host, args.port or 8770, args.allow_host or [])
         if args.action == "install":
-            notes = service.install(store, args.home is not None, args.system)
+            notes = service.install(store, args.home is not None, args.system, hub_args)
         elif args.action == "uninstall":
-            notes = service.uninstall(args.system)
+            notes = service.uninstall(args.system, args.hub)
         else:
-            home, run_as = service.service_home(store, args.home is not None, args.system) \
-                if sys.platform.startswith("linux") else (store.home, None)
-            print(service.unit_text(home, args.system, run_as), end="")
-            print(f"# save as {service.unit_path(args.system)}", file=sys.stderr)
+            print(service.unit_text(home, args.system, run_as, hub_args), end="")
+            print(f"# save as {service.unit_path(args.system, args.hub)}", file=sys.stderr)
             return 0
     except service.ServiceError as e:
         raise CliError(str(e)) from e
@@ -809,6 +836,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
     p.add_argument("-o", "--open", action="store_true", help="open it in the browser")
     p.add_argument("--only", metavar="NAMES", help="comma-separated servers to show ('local' = this computer)")
+    p.add_argument("--token-file", metavar="PATH",
+                   help="keep the access key in this file (made on first run) instead of a new one "
+                        "per run; for a hub that runs as a service")
+    p.add_argument("--allow-host", metavar="NAME", action="append",
+                   help="another host name the hub is opened by, e.g. its Tailscale name (repeatable)")
 
     p = cmd("remote", cmd_remote, "saved servers for `snt -r NAME ...`")
     p.add_argument("action", choices=["add", "list", "rm"])
@@ -846,6 +878,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("action", choices=["install", "uninstall", "show"])
     p.add_argument("--system", action="store_true",
                    help="system-wide unit (needs sudo) instead of a user unit")
+    p.add_argument("--hub", action="store_true",
+                   help="the hub (snt hub) instead of snt run, with a key kept in hub.token")
+    p.add_argument("--host", help="hub: address to listen on (default 127.0.0.1)")
+    p.add_argument("--port", type=int, help="hub: port (default 8770)")
+    p.add_argument("--allow-host", metavar="NAME", action="append",
+                   help="hub: another host name it is opened by (repeatable)")
 
     p = cmd("doctor", cmd_doctor, "check the environment and list how to fix each problem")
     p.add_argument("--json", action="store_true", help="print the result as JSON")

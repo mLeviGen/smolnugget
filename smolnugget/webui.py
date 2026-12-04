@@ -343,7 +343,7 @@ class WebServer(ThreadingHTTPServer):
         super().server_bind()
 
     def __init__(self, sources, host: str = "127.0.0.1", port: int = 8770,
-                 token: str | None = None, hub: bool = False):
+                 token: str | None = None, hub: bool = False, extra_hosts=()):
         super().__init__((host, port), Handler)
         self.sources = {s.name: s for s in sources}
         self.hub = hub
@@ -356,6 +356,7 @@ class WebServer(ThreadingHTTPServer):
         real_port = self.server_address[1]
         names = {host, "localhost", "127.0.0.1", "[::1]"} if host in ("127.0.0.1", "localhost", "::1") \
             else {host}
+        names |= set(extra_hosts)  # e.g. a Tailscale / DNS name the hub is opened by
         self.allowed_hosts = {f"{n}:{real_port}".lower() for n in names}
 
     @property

@@ -256,6 +256,25 @@ servers side by side. A server that drops off is shown as offline and reconnecte
 Closing the hub closes the tunnels; `snt web` on a server also exits by itself after 90 s
 without requests, so nothing is left running there if a connection dies silently.
 
+### An always-on hub (phone included)
+
+The hub can also live on one of your servers and run all the time, so a PC is not needed to
+look. The easy and safe way to reach it from a PC and a phone is [Tailscale](https://tailscale.com):
+the hub listens only on the server's Tailscale address and is invisible from the internet.
+
+```sh
+# on the server that hosts the hub (Tailscale installed and logged in)
+snt remote add vps you@other-server -k ~/.ssh/snt_vps        # the servers it should show
+snt service install --hub --host "$(tailscale ip -4)" --allow-host myserver
+cat ~/.smolnugget/hub.token                                  # the access key
+```
+
+Then open `http://myserver:8770/?t=<key>` once on each device that is on your tailnet; the browser
+keeps the key, so a bookmark of `http://myserver:8770` is enough afterwards. The key stays the
+same across restarts (it lives in `hub.token`, mode 600). `--allow-host` names the host names you
+open it by (the short name and/or the full `*.ts.net` one); anything else is refused.
+For the same thing by hand: `snt hub --host ADDR --token-file PATH --allow-host NAME`.
+
 ### How it fits together
 
 ```

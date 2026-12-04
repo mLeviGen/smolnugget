@@ -130,6 +130,14 @@ class LocalWebTest(WebTestBase):
         resp, _ = self.request("GET", "/api/status", host=f"127.0.0.1:{self.port}")
         self.assertEqual(resp.status, 200)
 
+    def test_extra_host_allowed(self):
+        srv = WebServer([LocalSource(self.store)], "127.0.0.1", 0, token="tok", extra_hosts=["hub.ts.net"])
+        self.addCleanup(srv.server_close)
+        port = srv.server_address[1]
+        self.assertIn(f"hub.ts.net:{port}", srv.allowed_hosts)
+        self.assertIn(f"localhost:{port}", srv.allowed_hosts)
+        self.assertNotIn(f"evil.example:{port}", srv.allowed_hosts)
+
     def test_post_needs_header_and_same_origin(self):
         resp, _ = self.request("POST", "/api/s/local/apps/web/start")
         self.assertEqual(resp.status, 403)
