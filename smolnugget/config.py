@@ -18,6 +18,10 @@ ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 RESTART_POLICIES = ("always", "on-failure", "no")
 PYTHON_NAMES = ("python", "python3")
 
+LETTHUB_URL = "https://hub.lettcups.top"
+LETTHUB_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
+LETTHUB_MIN_INTERVAL, LETTHUB_MAX_INTERVAL = 10, 300
+
 
 class ConfigError(Exception):
     pass
@@ -101,11 +105,85 @@ class AppConfig:
         return cls(name=name, **data).validate()
 
 
+def default_letthub_host() -> str:
+    """This computer's host name made valid for LettHub (lowercase, [a-z0-9.-], max 63)."""
+    import socket
+    name = re.sub(r"[^a-z0-9.-]", "-", socket.gethostname().lower()).lstrip("-.")[:63]
+    return name or "host"
+
+
+@dataclass
+class LettHubConfig:
+    """The `letthub` section of config.json. The service key is NOT here: it is read from
+    key_file only."""
+
+    enabled: bool = False
+    url: str = LETTHUB_URL
+    host: str | None = None  # None: the sanitized host name
+    interval_sec: int = 30
+    key_file: str | None = None  # None: <home>/letthub.key
+
+    def validate(self) -> Self:
+        if not isinstance(self.enabled, bool):
+            raise ConfigError("letthub.enabled must be true or false")
+        self.url = validate_letthub_url(self.url)
+        if self.host is not None:
+            if not isinstance(self.host, str) or not LETTHUB_HOST_RE.match(self.host):
+                raise ConfigError(
+                    f"letthub.host {self.host!r} is invalid: lowercase letters, digits, '.' and "
+                    "'-', starting with a letter or digit (max 63 chars)")
+        if (isinstance(self.interval_sec, bool) or not isinstance(self.interval_sec, int)
+                or not LETTHUB_MIN_INTERVAL <= self.interval_sec <= LETTHUB_MAX_INTERVAL):
+            raise ConfigError(f"letthub.interval_sec must be a whole number from "
+                              f"{LETTHUB_MIN_INTERVAL} to {LETTHUB_MAX_INTERVAL}")
+        if self.key_file is not None and (not isinstance(self.key_file, str) or not self.key_file):
+            raise ConfigError("letthub.key_file must be a path")
+        return self
+
+    def effective_host(self) -> str:
+        return self.host or default_letthub_host()
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data) -> Self:
+        if not isinstance(data, dict):
+            raise ConfigError("letthub must be an object")
+        known = {f.name for f in fields(cls)}
+        if unknown := set(data) - known:
+            raise ConfigError(f"letthub: unknown config keys: {', '.join(sorted(unknown))}")
+        return cls(**data).validate()
+
+
+def validate_letthub_url(url) -> str:
+    """https only (plain http just for localhost, used by tests); no credentials, no query."""
+    if not isinstance(url, str) or not url:
+        raise ConfigError("letthub.url is empty")
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError for a bad port
+    except ValueError as e:
+        raise ConfigError(f"letthub.url {url!r} is not a valid URL") from e
+    if not hostname:
+        raise ConfigError(f"letthub.url {url!r} is not a valid URL")
+    if parts.username or parts.password:
+        raise ConfigError("letthub.url must not contain credentials; the key goes into the key file")
+    if parts.query or parts.fragment:
+        raise ConfigError("letthub.url must not contain a query or fragment")
+    local = hostname in ("localhost", "127.0.0.1", "::1")
+    if parts.scheme != "https" and not (parts.scheme == "http" and local):
+        raise ConfigError("letthub.url must be https:// (http:// only for localhost)")
+    return url.rstrip("/")
+
+
 class Store:
     """Owns the smolnugget home directory.
 
     home/
-      config.json           app definitions
+      config.json           app definitions (+ the optional `letthub` section)
+      letthub.key           LettHub service key (mode 600), letthub.json: last report status
       secrets.env           KEY=VALUE tokens (mode 600), also usable as systemd EnvironmentFile
       daemon.lock           held by `snt run` while it follows the whole config
       apps/<name>/repo      checkout
@@ -118,6 +196,8 @@ class Store:
         self.config_path = self.home / "config.json"
         self.secrets_path = self.home / "secrets.env"
         self.daemon_lock_path = self.home / "daemon.lock"
+        self.letthub_status_path = self.home / "letthub.json"
+        self.letthub_key_path = self.home / "letthub.key"
 
     # --- paths -----------------------------------------------------------
     def app_dir(self, name: str) -> Path:
@@ -151,13 +231,33 @@ class Store:
             return ()
         return (st.st_mtime_ns, st.st_size, st.st_ino)
 
-    def load(self) -> dict[str, AppConfig]:
+    def _read_raw(self) -> dict | None:
         if not self.config_path.exists():
-            return {}
+            return None
         try:
-            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
+            return json.loads(self.config_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             raise ConfigError(f"cannot read {self.config_path}: {e}") from e
+
+    def load_letthub(self) -> LettHubConfig:
+        raw = self._read_raw()
+        if not isinstance(raw, dict) or "letthub" not in raw:
+            return LettHubConfig()
+        return LettHubConfig.from_dict(raw["letthub"])
+
+    def save_letthub(self, cfg: LettHubConfig) -> None:
+        cfg.validate()
+        raw = self._read_raw()
+        if not isinstance(raw, dict):
+            raw = {"version": CONFIG_VERSION, "apps": {}}
+        raw["letthub"] = cfg.to_dict()
+        write_atomic(self.config_path, json.dumps(raw, indent=2) + "\n", private=True)
+        self.secure()
+
+    def load(self) -> dict[str, AppConfig]:
+        raw = self._read_raw()
+        if raw is None:
+            return {}
         if not isinstance(raw, dict) or "apps" not in raw:
             raise ConfigError(
                 f"{self.config_path} is not a smolnugget config "
@@ -179,6 +279,11 @@ class Store:
             "version": CONFIG_VERSION,
             "apps": {name: app.to_dict() for name, app in sorted(apps.items())},
         }
+        try:  # keep the letthub section: it is saved separately
+            if isinstance(prev := self._read_raw(), dict) and "letthub" in prev:
+                data["letthub"] = prev["letthub"]
+        except ConfigError:
+            pass
         # private: --env values may hold secrets
         write_atomic(self.config_path, json.dumps(data, indent=2) + "\n", private=True)
         self.secure()

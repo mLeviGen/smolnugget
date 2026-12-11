@@ -17,6 +17,7 @@ from pathlib import Path
 from smolnugget import __version__
 from smolnugget.config import PYTHON_NAMES, AppConfig, ConfigError, Store, write_atomic
 from smolnugget.git import GitError, GitRepo
+from smolnugget.letthub import Reporter
 from smolnugget.locks import FileLock
 from smolnugget.state import take_control
 
@@ -207,6 +208,7 @@ class AppRunner:
         self.exited_commit: str | None = None
         self.starts = 0
         self.last_error: str | None = None
+        self.last_exit_code: int | None = None
         self._log_handler: logging.Handler | None = None
 
     # per-app log file -------------------------------------------------------
@@ -281,6 +283,7 @@ class AppRunner:
         if self.proc is None or self.proc.poll() is None:
             return
         code = self.proc.returncode
+        self.last_exit_code = code
         uptime = now - self.proc.started_at
         self.log.warning("process exited with code %s after %.0fs", code, uptime)
         exited_commit = self.proc_commit
@@ -349,6 +352,8 @@ class AppRunner:
             started_at=started,
             restarts=max(0, self.starts - 1),
             last_error=self.last_error,
+            last_exit_code=self.last_exit_code,
+            crashes=self.crashes,
         )
         try:
             self.store.write_state(self.app.name, self.state)
@@ -383,6 +388,7 @@ class Daemon:
         self.blocked: set[str] = set()
         self.log = logging.getLogger("snt")
         self._daemon_lock: FileLock | None = None
+        self.reporter: Reporter | None = None
 
     def request_stop(self, *_args) -> None:
         self.stop_event.set()
@@ -493,6 +499,9 @@ class Daemon:
             self._install_signals()
             managed = ", ".join(self.workers) or "nothing yet (add apps with 'snt add')"
             self.log.info("snt %s started, managing: %s", __version__, managed)
+            if self.names is None:  # reports for the whole config; a no-op until enabled
+                self.reporter = Reporter(self.store, self.stop_event)
+                self.reporter.start()
             last_retry = time.monotonic()
             while not self.stop_event.wait(1.0 if self.tick >= 0.5 else self.tick):
                 new_signature = self.store.config_signature()
@@ -504,6 +513,8 @@ class Daemon:
             self.log.info("shutting down")
         finally:
             self.stop_event.set()
+            if self.reporter:
+                self.reporter.join(2.0)
             for name in list(self.workers):
                 self._stop_worker(name)
             if self._daemon_lock:

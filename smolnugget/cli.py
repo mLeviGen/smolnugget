@@ -687,6 +687,86 @@ def cmd_service(args, store: Store) -> int:
     return 0
 
 
+def fmt_ago(ts: float | None) -> str:
+    if not ts:
+        return "never"
+    delta = time.time() - ts
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+    if delta < 0:
+        return when
+    return f"{when} ({fmt_duration(int(delta))} ago)"
+
+
+def cmd_letthub(args, store: Store) -> int:
+    from smolnugget import letthub as lh
+    from smolnugget.sysinfo import SystemInfo
+    given = {"--url": args.url, "--host": args.host, "--interval": args.interval,
+             "--key-file": args.key_file}
+    if args.action != "enable" and (used := [k for k, v in given.items() if v is not None]):
+        raise CliError(f"{', '.join(used)} only go with 'snt letthub enable'")
+    cfg = store.load_letthub()
+    if args.action == "enable":
+        if args.url is not None:
+            cfg.url = args.url
+        if args.host is not None:
+            cfg.host = args.host.strip().lower()
+        if args.interval is not None:
+            cfg.interval_sec = args.interval
+        if args.key_file is not None:
+            cfg.key_file = str(Path(args.key_file).expanduser().absolute())
+        cfg.enabled = True
+        store.save_letthub(cfg)  # validates
+        print(f"LettHub reports enabled: host {cfg.effective_host()!r} -> {cfg.url} "
+              f"every {cfg.interval_sec}s")
+        if problem := lh.key_problem(lh.key_path(store, cfg)):
+            print(f"{term.yellow('warning:', sys.stdout)} {problem}")
+        else:
+            print("try it now:  snt letthub test")
+        if not daemon_running(store):
+            print(no_daemon_hint())
+        return 0
+    if args.action == "disable":
+        cfg.enabled = False
+        store.save_letthub(cfg)
+        print("LettHub reports disabled (the key file was left in place)")
+        return 0
+    path = lh.key_path(store, cfg)
+    if args.action == "status":
+        info = lh.read_status(store)
+        running = daemon_running(store)
+        print(f"reports   {'enabled' if cfg.enabled else 'disabled'}")
+        print(f"target    {lh.report_url(cfg)}")
+        print(f"interval  {cfg.interval_sec}s")
+        print(f"key file  {lh.key_problem(path) or f'{path}  (ok)'}")
+        print(f"last send {fmt_ago(info.get('last_attempt'))}")
+        status = info.get("last_status")
+        print(f"last HTTP {status if status is not None else '-'}"
+              + (f"  ({info['last_error']})" if info.get("last_error") else ""))
+        if not cfg.enabled:
+            nxt = "-"
+        elif not running:
+            nxt = "not scheduled: snt is not running"
+        elif info.get("next_send"):
+            wait = info["next_send"] - time.time()
+            nxt = "due now" if wait <= 0 else f"in {fmt_duration(int(wait))}"
+        else:
+            nxt = "soon"
+        print(f"next send {nxt}")
+        return 0
+    # test: one report right now
+    if not cfg.enabled:
+        print("note: reports are not enabled (snt letthub enable); sending one anyway")
+    sysinfo = SystemInfo(store.home)
+    time.sleep(0.5)  # a measurable CPU interval
+    outcome = lh.attempt(store, cfg, sysinfo)
+    if outcome.ok:
+        count = len(store.load())
+        print(f"{term.green('sent', sys.stdout)}: host {cfg.effective_host()!r}, "
+              f"{count} app(s), HTTP {outcome.status}")
+        return 0
+    raise CliError(f"report not sent: {lh.explain(outcome)}")
+
+
 GETTING_STARTED = """smolnugget is installed. No apps yet.
 
   snt add <github url>        add a repo (it is cloned and the start command detected)
@@ -758,6 +838,7 @@ Watch:
   web                 local web UI with status, logs and controls
   hub                 one dashboard for all saved servers
   doctor              check the environment and the apps
+  letthub ACTION      report this host to LettHub: enable, disable, status, test
 
 Servers:
   remote ACTION       saved servers: add, list, rm
@@ -884,6 +965,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, help="hub: port (default 8770)")
     p.add_argument("--allow-host", metavar="NAME", action="append",
                    help="hub: another host name it is opened by (repeatable)")
+
+    p = cmd("letthub", cmd_letthub,
+            "report this host and its apps to LettHub (needs a service key, see the README)")
+    p.add_argument("action", choices=["enable", "disable", "status", "test"],
+                   help="enable/disable the periodic reports, show their status, or send one now")
+    p.add_argument("--url", help="LettHub address (default https://hub.lettcups.top)")
+    p.add_argument("--host", help="name of this host in LettHub (default: the host name)")
+    p.add_argument("--interval", type=int, metavar="SEC",
+                   help="seconds between reports, 10-300 (default 30)")
+    p.add_argument("--key-file", metavar="PATH",
+                   help="file holding the service key (default: <snt home>/letthub.key)")
 
     p = cmd("doctor", cmd_doctor, "check the environment and list how to fix each problem")
     p.add_argument("--json", action="store_true", help="print the result as JSON")
