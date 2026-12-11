@@ -381,8 +381,7 @@ async function ensureIcon(a) {
   if (c && c.v === a.icon && (c.url || c.loading || c.failed)) return;
   ICONS_CACHE[k] = { v: a.icon, loading: true, url: null };
   try {
-    const r = await fetch(`/api/s/${enc(a.server)}/apps/${enc(a.name)}/icon`,
-      { headers: { Authorization: "Bearer " + store.get(TOKEN_KEY, "") } });
+    const r = await fetch(`api/s/${enc(a.server)}/apps/${enc(a.name)}/icon`, { headers: authHeaders() });
     if (!r.ok) throw new Error(r.status);
     const url = URL.createObjectURL(await r.blob());
     if (c && c.url) URL.revokeObjectURL(c.url);
@@ -439,8 +438,14 @@ function route() {
 function go(hash) { if (location.hash !== hash) location.hash = hash; else render(); }
 
 /* api -------------------------------------------------------------------- */
+/* relative URLs only: behind a reverse proxy the page lives under a path prefix. Without a stored
+   token no Authorization header is sent (a trusted proxy adds its own); a 401 shows the token view. */
+function authHeaders() {
+  const t = store.get(TOKEN_KEY, "");
+  return t ? { Authorization: "Bearer " + t } : {};
+}
 async function api(path, opts = {}) {
-  const headers = Object.assign({ Authorization: "Bearer " + store.get(TOKEN_KEY, "") }, opts.headers || {});
+  const headers = Object.assign(authHeaders(), opts.headers || {});
   const r = await fetch(path, Object.assign({}, opts, { headers }));
   let data = null;
   try { data = await r.json(); } catch {}
@@ -456,7 +461,7 @@ async function act(srv, name, action, quiet) {
     return toast(`Демон snt на ${srv === "local" ? "этом компьютере" : srv} не запущен: snt run или snt service install`, true);
   }
   try {
-    await api(`/api/s/${enc(srv)}/apps/${enc(name)}/${action}`, { method: "POST", headers: { "X-Snt": "1" } });
+    await api(`api/s/${enc(srv)}/apps/${enc(name)}/${action}`, { method: "POST", headers: { "X-Snt": "1" } });
     if (!quiet) {
       let msg = `${label}: ${ACT_TEXT[action]}`;
       if (action === "start" && !daemonUp(srv)) msg += " — запустится вместе с демоном";
@@ -714,7 +719,7 @@ async function loadLogs() {
   if (r.view !== "app" || !S.auth) return;
   const id = `${r.server}/${r.name}`;
   try {
-    const data = await api(`/api/s/${enc(r.server)}/apps/${enc(r.name)}/logs?lines=400`);
+    const data = await api(`api/s/${enc(r.server)}/apps/${enc(r.name)}/logs?lines=400`);
     const changed = S.logsFor !== id || data.lines.length !== S.logs.length || data.lines[data.lines.length - 1] !== S.logs[S.logs.length - 1];
     S.logsFor = id; S.logs = data.lines;
     if (changed) renderLogs();
@@ -870,7 +875,7 @@ async function pollSystem() {
   const sv = server(srv);
   if (!sv || sv.state !== "online") return;
   try {
-    const s = await api(`/api/s/${enc(srv)}/system`);
+    const s = await api(`api/s/${enc(srv)}/system`);
     S.sys[srv] = s; S.sysError[srv] = null;
     pushHist(hist(srv).cpu, s.cpu_percent);
     pushHist(hist(srv).mem, s.memory && s.memory.percent);
@@ -942,7 +947,7 @@ function renderResources() {
 async function pollResources() {
   if (route().view !== "resources" || !S.snap || !S.auth) return;
   try {
-    S.res = await api("/api/systems"); S.resError = null;
+    S.res = await api("api/systems"); S.resError = null;
     pushHist(hist("*").cpu, S.res.totals.cpu_percent);
     pushHist(hist("*").mem, S.res.totals.memory && S.res.totals.memory.percent);
   } catch (e) { S.resError = e.message; }
@@ -984,7 +989,7 @@ function render() {
 
 async function poll() {
   if (!S.auth && !store.get(TOKEN_KEY, "")) return render();
-  try { S.snap = await api("/api/status"); S.error = null; S.snap.apps.forEach(ensureIcon); }
+  try { S.snap = await api("api/status"); S.error = null; S.snap.apps.forEach(ensureIcon); }
   catch (e) { if (e.status !== 401) S.error = e.message; }
   render();
 }

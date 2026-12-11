@@ -130,6 +130,20 @@ class LocalWebTest(WebTestBase):
         resp, _ = self.request("GET", "/api/status", host=f"127.0.0.1:{self.port}")
         self.assertEqual(resp.status, 200)
 
+    def test_loopback_hosts_with_port_allowed(self):
+        # a reverse proxy on the same machine sets Host to the upstream address
+        for host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
+            self.assertEqual(self.request("GET", "/", host=host, auth=False)[0].status, 200)
+            self.assertEqual(self.request("GET", "/api/status", host=host)[0].status, 200)
+
+    def test_page_uses_relative_urls_only(self):
+        # the page may be served under a path prefix, so no absolute API/static paths
+        _, body = self.request("GET", "/", auth=False)
+        text = body.decode()
+        for bad in ('"/api', "'/api", "`/api", 'href="/', 'src="/', "url(/"):
+            self.assertNotIn(bad, text)
+        self.assertIn("api/status", text)
+
     def test_extra_host_allowed(self):
         srv = WebServer([LocalSource(self.store)], "127.0.0.1", 0, token="tok", extra_hosts=["hub.ts.net"])
         self.addCleanup(srv.server_close)

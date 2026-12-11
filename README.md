@@ -275,6 +275,18 @@ same across restarts (it lives in `hub.token`, mode 600). `--allow-host` names t
 open it by (the short name and/or the full `*.ts.net` one); anything else is refused.
 For the same thing by hand: `snt hub --host ADDR --token-file PATH --allow-host NAME`.
 
+### Behind a reverse proxy
+
+The web UI uses only relative URLs, so it works under any path prefix, e.g. a proxy that serves
+it at `https://example.com/snt/` and strips the prefix. Bind the hub (or `snt web`) to
+`127.0.0.1` on a fixed port with a fixed key (`snt service install --hub --port 8770`; the key is
+in `~/.smolnugget/hub.token`). The proxy must send `Authorization: Bearer <key>` itself (the page
+then needs no `?t=`), and must not expose the hub without its own authentication: anyone who
+reaches the proxy can control your apps. Requests with a foreign `Origin` are refused, so have
+the proxy drop `Origin` after its own same-origin check, and send the upstream `Host`
+(`127.0.0.1:<port>`, or a name given with `--allow-host`). Keep the trailing slash in the
+public address (`/snt/`), otherwise relative URLs resolve one level up.
+
 ### How it fits together
 
 ```
