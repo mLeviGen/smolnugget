@@ -41,7 +41,7 @@ ihor_bot  running  41822  3h12m   0         56983e02  you/ihor_bot
 
 - [Install](#install) · [Quick start](#quick-start) · [Everyday commands](#everyday-commands)
 - [How it works](#how-it-works) · [App settings](#app-settings) · [Private repositories](#private-repositories)
-- [Web UI](#web-ui) · [Remote servers](#remote-servers) · [Running on boot](#running-on-boot) · [Status for dashboards](#status-for-dashboards)
+- [Web UI](#web-ui) · [Remote servers](#remote-servers) · [Running on boot](#running-on-boot) · [Status for dashboards](#status-for-dashboards) · [Reporting to LettHub](#reporting-to-letthub)
 - [Files](#files) · [Troubleshooting](#troubleshooting) · [Upgrading from 1.x](#upgrading-from-1x) · [Development](#development)
 
 ## Install
@@ -353,12 +353,59 @@ never included. Times are ISO 8601 UTC.
 They differ when a new commit is waiting for setup to succeed. `schema` changes only on
 incompatible changes; new fields may appear at any time, so ignore fields you don't know.
 
+## Reporting to LettHub
+
+`snt run` can report this host to [LettHub](https://hub.lettcups.top) every 30 seconds: CPU,
+memory, disk, uptime and load, plus each app's status, commit, branch, uptime and restart count.
+The owner sees hosts and apps in LettHub's admin-only "Разработчик" section. (This is not
+`snt hub`, the dashboard for your own servers.)
+
+Only those numbers and short phrases are sent (for a crashed app, e.g. `exited with code 3`).
+**Never** logs, environment variables, tokens, repository URLs or commands.
+
+1. In LettHub open Разработчик → Сервисные ключи and create a key with the scope `hosts:report`.
+2. Save it on the host. The key goes into a file, never into `config.json`:
+
+   ```sh
+   umask 077; read -rsp 'LettHub key: ' K; printf %s "$K" > ~/.smolnugget/letthub.key; unset K
+   ```
+
+3. Turn reports on and send one to check the setup:
+
+   ```sh
+   snt letthub enable
+   snt letthub test
+   ```
+
+A running `snt run` or service picks the setting up within seconds; no restart is needed.
+
+| Command | |
+|---|---|
+| `snt letthub enable [--url URL] [--host NAME] [--interval SEC] [--key-file PATH]` | start reporting (`--url` default `https://hub.lettcups.top`, `--host` default the host name, `--interval` 10-300, default 30, `--key-file` default `~/.smolnugget/letthub.key`); options you leave out keep their previous value |
+| `snt letthub disable` | stop reporting (the key file stays) |
+| `snt letthub status` | settings, key file check, last send time and HTTP status, next send |
+| `snt letthub test` | build and send one report now and print the result |
+
+`snt -r NAME letthub status` works like every other command. The settings live in the `letthub`
+section of `config.json` (`enabled`, `url`, `host`, `interval_sec`, `key_file`).
+
+- **Safety.** Only `https://` addresses are accepted (plain `http://` only for localhost). On
+  Linux and macOS snt refuses to use a key file that group or others can read: `chmod 600` it.
+  The key is never printed or logged, and a redirect is never followed with it.
+- **Failures never touch your apps.** Errors back off exponentially up to 5 minutes, `Retry-After`
+  is honoured on 429, and after a 401/403 (wrong or revoked key, missing scope) snt logs once and
+  retries every 10 minutes. `snt letthub status` shows the last result.
+- **Without psutil**, CPU, memory and load come from `/proc` on Linux. On Windows and macOS the
+  numbers the standard library can't give are sent as 0 (install `smolnugget[top]` for more).
+
 ## Files
 
 ```
 ~/.smolnugget/                 (--home / $SNT_HOME)
 ├── config.json                app definitions
 ├── secrets.env                tokens, KEY=VALUE, mode 600
+├── letthub.key                LettHub service key, mode 600 (optional)
+├── letthub.json               last LettHub report result (written by `snt run`)
 ├── daemon.lock, daemon.json   the running `snt run`
 └── apps/NAME/
     ├── repo/                  the checkout; .gitignored files survive updates
